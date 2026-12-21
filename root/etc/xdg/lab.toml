@@ -1,0 +1,21 @@
+[window]
+decorations = "None"
+padding = { x = 10, y = 6 }
+[font]
+normal = { family = "DejaVu Sans Mono" }
+size = 13.0
+[colors.primary]
+background = "#0a0a0b"
+foreground = "#f2f2f2"
+[colors.cursor]
+cursor = "#f0e442"
+text = "#0a0a0b"
+[colors.normal]
+black = "#151516"
+red = "#f85149"
+green = "#2ec4a0"
+yellow = "#f0e442"
+blue = "#56b4e9"
+magenta = "#e08cc0"
+cyan = "#8be9ff"
+white = "#f2f2f2"

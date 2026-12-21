@@ -1,0 +1,102 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ -f local.env ]]; then source ./local.env; fi
+remote() {
+  ssh -F /dev/null -i "${OOS_KEY:-$HOME/.ssh/id_ed25519}" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=6 "root@${OOS_HOST:?Set OOS_HOST}" "$@"
+}
+dir=/tmp/oos-lab
+sync_lab() {
+  tar --owner=0 --group=0 -cf - root supervisor |
+    remote "cd $dir && test ! -d lock && tar xf - && chmod +x supervisor root/usr/local/bin/*"
+}
+deploy() {
+  local sha source
+  sha=$(sha256sum out/lab.tar.gz | cut -d' ' -f1)
+  source='cat > lab.tar.gz'
+  if [[ $1 == usb ]]; then
+    source='cp /mnt/usb/lab.tar.gz lab.tar.gz'
+  fi
+  remote "set -e
+    grep -qx OOS_BOARD=dho /etc/oos-board
+    grep -q ' /tmp tmpfs ' /proc/mounts
+    test \$(df -k /tmp | awk 'END {print \$4}') -gt 650000
+    umask 077
+    mkdir $dir.new
+    cd $dir.new
+    test ! -e $dir
+    $source
+    echo '$sha  lab.tar.gz' | sha256sum -c -
+    mkdir root
+    umask 022
+    tar xzf lab.tar.gz -C root
+    rm lab.tar.gz
+    chroot root /bin/busybox --install -s
+    chroot root /usr/bin/python3 -V
+    cd /tmp
+    mv $dir.new $dir" < out/lab.tar.gz
+  sync_lab
+}
+case ${1:-} in
+  enable)
+    state=$(remote "if test -x $dir/supervisor; then echo ready; else echo missing; fi")
+    if [[ $state == missing ]]; then deploy deploy; fi
+    sync_lab
+    sha=$(sha256sum out/oos-ui | cut -d' ' -f1)
+    remote "set -e
+      cd $dir
+      echo '404160cc2ab8302e7efdfc0d85f65e66a9abe3cf8295bf6e37c5596989f56a0f  /bin/oos-ui' | sha256sum -c -
+      cat > oos-ui.new
+      echo '$sha  oos-ui.new' | sha256sum -c -
+      chmod 755 oos-ui.new
+      mv oos-ui.new oos-ui
+      ./supervisor enable
+      for i in \$(seq 1 20); do
+        sleep 1
+        if [ \"\$(readlink /proc/\$(pidof oos-ui)/exe)\" = '$dir/oos-ui' ]; then
+          echo 'System > Open Lab enabled'
+          exit 0
+        fi
+      done
+      exit 1" < out/oos-ui ;;
+  disable) remote "cd $dir && ./supervisor disable" ;;
+  deploy|usb) deploy "$1" ;;
+  sync) sync_lab ;;
+  add)
+    shift
+    [[ $# -gt 0 ]] || exit 2
+    for package in "$@"; do
+      [[ $package =~ ^[a-z0-9][a-z0-9._+-]*$ ]] || exit 2
+    done
+    remote "cd $dir && ./supervisor add $*" ;;
+  check|smoke) remote "cd $dir && ./supervisor $1" ;;
+  start)
+    state=$(remote "if test -x $dir/supervisor; then echo ready; else echo missing; fi")
+    if [[ $state == missing ]]; then deploy deploy; fi
+    remote "cd $dir || exit 1
+      test ! -d lock || exit 1
+      setsid ./supervisor start </dev/null >start.log 2>&1 &
+      for i in \$(seq 1 25); do
+        sleep 1
+        test -d lock || break
+        if test -f root/lab-ready; then echo 'OOS Lab ready'; exit 0; fi
+      done
+      tail -12 start.log
+      exit 1" ;;
+  stop)
+    remote "cd $dir || exit 1
+      test ! -d lock || touch root/stop
+      for i in \$(seq 1 25); do
+        if test ! -d lock && pidof oos-ui; then echo 'OOS UI running'; exit 0; fi
+        sleep 1
+      done
+      exit 1" ;;
+  save)
+    file=out/home-$(date +%Y%m%d-%H%M%S).tar.gz
+    umask 077
+    remote "cd $dir/root/home/lab && tar czf - ." > "$file"
+    tar tzf "$file" >/dev/null
+    echo "$file" ;;
+  status) remote "pidof oos-ui; tail -30 $dir/session.log; tail -8 $dir/root/var/log/Xorg.0.log" ;;
+  *) echo 'lab enable | disable | deploy | usb | sync | check | smoke | start | stop | save | status | add PACKAGE...'; exit 2 ;;
+esac

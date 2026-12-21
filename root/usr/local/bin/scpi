@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+"""Interactive SCPI over raw TCP, for external devices with LF termination."""
+import socket
+
+def main():
+    target = input("Host [host:port, default 5025] > ").strip()
+    if not target:
+        return
+    host, _, port = target.partition(":")
+    with socket.create_connection((host, int(port or 5025)), timeout=5) as conn:
+        with conn.makefile("rb") as stream:
+            print("Text only. Empty command exits.")
+            while command := input("SCPI > ").strip():
+                conn.sendall(command.encode("ascii") + b"\n")
+                if "?" in command:
+                    line = stream.readline(65537)
+                    if not line.endswith(b"\n"):
+                        raise ValueError("Missing LF or response too long")
+                    print(line.decode("ascii", "replace").rstrip())
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        print(error)
+        input("Enter to exit")
+    except (EOFError, KeyboardInterrupt):
+        pass

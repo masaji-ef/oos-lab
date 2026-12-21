@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+bash -n lab
+bash -n build-menu
+for script in build supervisor root/usr/local/bin/{session,desktop}; do sh -n "$script"; done
+if ./lab add --untrusted; then exit 1; else test "$?" = 2; fi
+python3 - <<'PY'
+import socket, subprocess, threading, unicodedata
+from pathlib import Path
+for source in [Path(name) for name in ("README.md", "packages", "test", "lab", "supervisor", "build", "build-menu", "menu.patch")] + list(Path("root").rglob("*")):
+    if source.is_file():
+        assert not any("CYRILLIC" in unicodedata.name(ch, "") for ch in source.read_text()), source
+print("English project text check OK")
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1",0))
+    sock.listen()
+    sock.settimeout(4)
+    def answer():
+        with sock.accept()[0] as con:
+            con.settimeout(4)
+            assert con.makefile("rb").readline() == b"*IDN?\n"
+            con.sendall(b"LAB,SIM,0,1\n")
+    worker=threading.Thread(target=answer)
+    worker.start()
+    p=subprocess.run(["python3","root/usr/local/bin/scpi"],check=True, text=True, capture_output=True,
+                     input=f"127.0.0.1:{sock.getsockname()[1]}\n*IDN?\n\n", timeout=8)
+    worker.join()
+    assert "LAB,SIM,0,1" in p.stdout
+print("Shell syntax, package arguments, SCPI loopback OK")
+PY
+if test -f out/lab.tar.gz; then
+    gzip -t out/lab.tar.gz
+    files=$(tar tzf out/lab.tar.gz)
+    for path in usr/libexec/Xorg usr/bin/openbox usr/bin/alacritty usr/lib/dri/panfrost_dri.so usr/lib/dri/rockchip_dri.so bin/busybox; do
+        grep -Fx "./$path" <<<"$files"
+    done
+fi
+if test -f out/oos-ui; then
+    grep -aq 'Open Lab' out/oos-ui
+    echo 'Open Lab action present in oos-ui'
+fi

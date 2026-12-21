@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export LANG=C.UTF-8 HOME=/root
+mkdir -p /root /var/lib/xkb /tmp/.X11-unix
+chmod 1777 /tmp/.X11-unix
+if ! id lab >/dev/null 2>&1; then adduser -D -H -s /bin/sh lab; fi
+chown lab:lab /home/lab
+if [ "$1" = check ]; then
+    test -x /usr/local/bin/desktop
+    for app in alacritty wish xdotool xset xauth python3 openbox mc bc; do command -v "$app" >/dev/null; done
+    /usr/libexec/Xorg -version 2>&1 | head -2
+    openbox --version
+    su lab -c 'id; python3 -c "import serial; print(serial.VERSION)"; fc-match sans'
+    exit
+fi
+export DISPLAY=:0 XAUTHORITY=/tmp/auth
+touch "$XAUTHORITY"
+chmod 600 "$XAUTHORITY"
+xauth add :0 . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' ')"
+chown lab:lab "$XAUTHORITY"
+/usr/libexec/Xorg :0 vt2 -noreset -nolisten tcp -auth "$XAUTHORITY" -config /run/lab.conf -logfile /var/log/Xorg.0.log &
+x=$!
+trap 'kill "$x" 2>/dev/null || :; wait "$x" || :' EXIT
+i=0
+until xset q >/dev/null 2>&1; do
+    kill -0 "$x"
+    i=$((i+1)); [ "$i" -lt 80 ] || exit 1
+    sleep .1
+done
+xset s off
+xset -dpms || :
+xrandr
+xinput list
+su lab -c "cd /home/lab && DISPLAY=:0 XAUTHORITY=/tmp/auth /usr/local/bin/desktop $1" &
+client=$!
+while kill -0 "$client" 2>/dev/null; do
+    kill -0 "$x"
+    if [ -e /tmp/launcher-ready ] && [ ! -e /lab-ready ]; then touch /lab-ready; fi
+    [ ! -e /stop ] || exit 0
+    sleep .5
+done
+wait "$client"
+if [ "$1" = smoke ]; then
+    cp /tmp/apps.xwd /tmp/keys.xwd /var/log/
+fi

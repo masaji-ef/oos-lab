@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+mkdir -p out
+image=alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+docker run --rm -i -v "$PWD:/src:ro" -v "$PWD/out:/out" -e OWNER="$(id -u):$(id -g)" "$image" sh -es <<'END'
+mkdir -p /target/etc/apk
+cp /etc/apk/repositories /target/etc/apk/
+mkdir /target/etc/apk/keys
+cp -L /usr/share/apk/keys/aarch64/* /target/etc/apk/keys/
+apk --arch aarch64 --root /target --initdb --no-scripts --no-cache add $(cat /src/packages)
+awk '/^P:/{p=substr($0,3)} /^V:/{print p,substr($0,3)}' /target/lib/apk/db/installed > /out/manifest.txt
+apk add -q qemu-aarch64
+cd /target
+qemu-aarch64 -L . bin/busybox uname -m
+qemu-aarch64 -L . usr/bin/python3 -V
+ls -l usr/bin/*wish* usr/bin/*Xorg* usr/libexec/*Xorg* bin/sh || :
+du -sh .
+tar czf /out/lab.tar.gz.new .
+mv /out/lab.tar.gz.new /out/lab.tar.gz
+chown "$OWNER" /out/lab.tar.gz /out/manifest.txt
+END

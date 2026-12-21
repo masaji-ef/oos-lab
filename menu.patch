@@ -1,0 +1,49 @@
+--- a/ui/src/ui.rs
++++ b/ui/src/ui.rs
+@@ -861,0 +862 @@
++    lab_until: f64,
+--- a/ui/src/ui/init.rs
++++ b/ui/src/ui/init.rs
+@@ -105,0 +106 @@
++            lab_until: -1.0,
+--- a/ui/src/ui/item.rs
++++ b/ui/src/ui/item.rs
+@@ -537,0 +538 @@
++    Lab,
+--- a/ui/src/ui/menu_items.rs
++++ b/ui/src/ui/menu_items.rs
+@@ -345,0 +346 @@
++            Item::Lab,
+--- a/ui/src/ui/menu_text.rs
++++ b/ui/src/ui/menu_text.rs
+@@ -147,0 +148 @@
++            | Item::Lab
+--- a/ui/src/ui/menu_text.rs
++++ b/ui/src/ui/menu_text.rs
+@@ -371,0 +372 @@
++            Item::Lab => "Open Lab",
+--- a/ui/src/ui/menu_actions.rs
++++ b/ui/src/ui/menu_actions.rs
+@@ -1012,0 +1013,22 @@
++            Item::Lab => {
++                if self.closing() || self.cal_owned() || self.update_busy() {
++                    self.toast("Scope busy");
++                } else if self.now > self.lab_until {
++                    self.lab_until = self.now + 5.0;
++                    self.toast("Tap Open Lab again to pause acquisition and SCPI");
++                } else {
++                    self.lab_until = -1.0;
++                    let result = std::process::Command::new("/bin/setsid")
++                        .args(["/tmp/oos-lab/supervisor", "start"])
++                        .stdin(std::process::Stdio::null())
++                        .spawn();
++                    match result {
++                        Ok(mut child) => {
++                            std::thread::spawn(move || { let _ = child.wait(); });
++                            self.close_menu();
++                            self.toast("Starting Lab");
++                        }
++                        Err(_) => self.toast("Lab unavailable"),
++                    }
++                }
++            }

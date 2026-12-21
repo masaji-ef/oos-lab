@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+export XDG_RUNTIME_DIR=/tmp/user
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+glxinfo -B | grep -E "direct rendering|OpenGL renderer" || :
+openbox --config-file /etc/xdg/openbox/lab.xml &
+wm=$!
+sleep .5
+wish /usr/local/bin/launcher.tcl &
+launcher=$!
+if [ "$1" = smoke ]; then
+    sleep 2
+    kill -0 "$launcher"
+    xwd -root -silent -out /tmp/apps.xwd
+    xdotool mousemove 160 210 click 1
+    sleep 2
+    geometry() { xdotool search --onlyvisible --class Alacritty getwindowgeometry; }
+    rm -f /tmp/smoke
+    if geometry | grep -q '1024x536'; then xdotool mousemove 400 566 click 1; fi
+    sleep .4
+    geometry | grep '1024x276'
+    xwd -root -silent -out /tmp/keys.xwd
+    xdotool mousemove 630 355 click 1 mousemove 213 405 click 1
+    xdotool mousemove 400 566 click 1
+    sleep .3
+    geometry | grep '1024x536'
+    xdotool type ' > /tmp/smoke'
+    xdotool key Return
+    sleep 1
+    grep 'uid=1000(lab)' /tmp/smoke
+    grep -E "Running on Mali.*Panfrost" /tmp/terminal.log
+    grep MemAvailable /proc/meminfo
+    ps -o pid,user,rss,comm
+    xdotool mousemove 880 566 click 1
+    sleep 1
+    if kill -0 "$launcher" 2>/dev/null; then exit 1; fi
+    echo 'Smoke OK'
+fi
+while kill -0 "$launcher" 2>/dev/null; do
+    kill -0 "$wm"
+    sleep .5
+done
+wait "$launcher"

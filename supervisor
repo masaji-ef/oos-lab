@@ -1,0 +1,118 @@
+#!/bin/sh
+set -eu
+cd /tmp/oos-lab
+if [ "$1" = inside ]; then
+    # In a private mount and PID namespace. Exiting PID 1 removes the whole desktop.
+    cd root
+    mkdir -p dev proc sys run tmp home/lab var/log
+    mount -t proc proc proc
+    mount -t sysfs -o ro sysfs sys
+    mount -t tmpfs -o mode=755 tmpfs dev
+    mount -t tmpfs -o mode=1777 tmpfs tmp
+    mount -t tmpfs tmpfs run
+    mkdir dev/pts dev/input dev/dri dev/shm
+    chmod 1777 dev/shm
+    mount -t devpts -o newinstance,ptmxmode=0666,mode=620,gid=5 devpts dev/pts
+    ln -s pts/ptmx dev/ptmx
+    ln -s /proc/self/fd dev/fd
+    for node in null zero random urandom tty tty0 tty2 console dri/card0; do
+        touch "dev/$node"
+        mount -o bind "/dev/$node" "dev/$node"
+    done
+    # Private render nodes keep the permissions of the host devtmpfs intact.
+    for path in /sys/class/drm/renderD*; do
+        [ -c "/dev/dri/${path##*/}" ] || continue
+        devno=$(cat "$path/dev")
+        mknod -m 666 "dev/dri/${path##*/}" c "${devno%:*}" "${devno#*:}"
+    done
+    cp etc/X11/xorg.conf run/lab.conf
+    for name in /sys/class/input/event*/device/name; do
+        ev=${name%/device/name}
+        node=${ev##*/}
+        if [ "$(cat "$ev/device/id/bustype")" = 0003 ]; then
+            touch "dev/input/$node"
+            mount -o bind "/dev/input/$node" "dev/input/$node"
+            sed -i "/^Section \"ServerLayout\"/a InputDevice \"$node\" \"SendCoreEvents\"" run/lab.conf
+            printf 'Section "InputDevice"\n Identifier "%s"\n Driver "evdev"\n Option "Device" "/dev/input/%s"\nEndSection\n' "$node" "$node" >>run/lab.conf
+        fi
+        case "$(cat "$name")" in
+            *FocalTech*) ev=${name%/device/name}; touch dev/input/touch
+                mount -o bind "/dev/input/${ev##*/}" dev/input/touch ;;
+        esac
+    done
+    test -c dev/input/touch
+    if [ -f /etc/resolv.conf ]; then cp /etc/resolv.conf etc/resolv.conf; fi
+    if [ "$2" = add ]; then
+        shift 2
+        export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+        exec chroot . /sbin/apk --no-cache add "$@"
+    fi
+    exec chroot . /bin/sh /usr/local/bin/session "$2"
+fi
+mkdir lock || exit 1
+paused=0
+restore() {
+    trap - EXIT INT TERM HUP
+    if [ "$paused" = 1 ]; then
+        chvt 1 || :
+        rm -f /tmp/oos-ui.off
+        if ! pidof oos-ui-loop >/dev/null && ! pidof oos-ui >/dev/null; then
+            unset OOS_UI
+            if [ -f menu.enabled ] && [ -x ./oos-ui ]; then
+                export OOS_UI=/tmp/oos-lab/oos-ui
+            fi
+            setsid /bin/oos-ui-loop </dev/null >/dev/null 2>&1 &
+        fi
+    fi
+    rm -f root/lab-ready
+    rmdir lock
+}
+trap restore EXIT
+trap 'exit 1' INT TERM HUP
+rm -f root/stop root/lab-ready
+if [ "$1" = add ]; then
+    unshare -mpf --propagation private ./supervisor inside "$@"
+    exit
+fi
+if [ "$1" != disable ]; then
+    unshare -mpf --propagation private ./supervisor inside check
+fi
+[ "$1" != check ] || exit 0
+test ! -e /tmp/oos-ui.off
+test -s /tmp/oos-ui.args
+pidof oos-ui-loop >/dev/null
+pidof oos-ui >/dev/null
+oos-update status | grep -Eq '^trial +none'
+touch /tmp/oos-ui.off
+paused=1
+kill $(pidof oos-ui)
+n=0
+while pidof oos-ui >/dev/null || pidof oos-ui-loop >/dev/null; do
+    n=$((n+1)); [ "$n" -lt 100 ] || exit 1
+    sleep 0.1
+done
+case "$1" in
+    enable) test -x ./oos-ui; touch menu.enabled; exit 0 ;;
+    disable) rm -f menu.enabled; exit 0 ;;
+esac
+unshare -mpf --propagation private ./supervisor inside "$1" >session.log 2>&1 &
+worker=$!
+trap 'touch root/stop' INT TERM HUP
+ticks=0
+while kill -0 "$worker" 2>/dev/null; do
+    ticks=$((ticks+1))
+    if [ "$1" = smoke ] && [ "$ticks" -gt 20 ]; then touch root/stop; fi
+    if [ -e root/stop ]; then
+        sleep 3
+        for path in /proc/[0-9]*/status; do
+            grep -Eq "^PPid:[[:space:]]+$worker$" "$path" 2>/dev/null || continue
+            child=${path%/status}; child=${child##*/}
+            kill -KILL "$child" 2>/dev/null || :
+        done
+    fi
+    sleep 1
+done
+rc=0
+wait "$worker" || rc=$?
+cat session.log
+exit "$rc"

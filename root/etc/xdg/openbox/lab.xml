@@ -1,0 +1,13 @@
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+ <focus><focusNew>yes</focusNew></focus>
+ <desktops><number>1</number></desktops>
+ <margins><bottom>64</bottom></margins>
+ <theme><name>Clearlooks</name></theme>
+ <keyboard>
+  <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+  <keybind key="A-F4"><action name="Close"/></keybind>
+ </keyboard>
+ <applications>
+  <application class="Alacritty"><decor>no</decor><position force="yes"><x>0</x><y>0</y></position><size><width>1024</width><height>536</height></size></application>
+ </applications>
+</openbox_config>

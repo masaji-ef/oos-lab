@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+repo=${1:?Supply the path to the OOS repository}
+rev=43b31b24ad96200f8a11deba0f543985be2d39bb
+mkdir -p out/oos
+git -C "$repo" archive "$rev" | tar xf - -C out/oos
+patch --batch -d out/oos -p1 <menu.patch
+cd out/oos/ui
+OOS_BOARD=dho cargo build --locked --release --target aarch64-unknown-linux-musl
+cp target/aarch64-unknown-linux-musl/release/oos-ui ../../oos-ui
