@@ -1,4 +1,4 @@
-# Preview 1 review notes
+# Preview 2 review notes
 
 **Development status.** This is an early, partially tested prototype. The purpose
 is to decide whether to pursue a separate workspace mode. No merge is requested.
@@ -6,7 +6,7 @@ is to decide whether to pursue a separate workspace mode. No merge is requested.
 ## What to look at
 
 - [Launcher](apps.png) and [touch keyboard](keys.png) on the 1024 × 600 panel.
-- [Menu patch](../menu.patch) for OOS commit `43b31b24`. It adds a second-tap
+- [Menu patch](../menu.patch) for the OOS commit in [`base`](../base). It adds a second-tap
   confirmation and refuses entry during calibration, update or shutdown.
 - [Supervisor](../supervisor) and [session](../root/usr/local/bin/session)
   handle display ownership, the application user and return to the scope.
@@ -17,7 +17,40 @@ The host action that changes the running scope UI is `./lab enable`.
 It requires root SSH access. The temporary UI matches one tested OOS build
 by SHA-256. A mismatch stops activation. Keep that check in place.
 
-## Scope of the test
+## New in preview 2
+
+- A guard process returns the panel when the supervisor is killed. `./lab stop` recovers when both are gone.
+- A session that does not come up, or whose launcher hangs, ends by itself.
+- `start` over SSH refuses while remote clients use OOS. All entries refuse during a self-calibration.
+- The smoke test passes only with its result line. Before, a hung run counted as passed.
+- An interrupted deployment cleans up, so the next one works.
+- `./lab remove` takes the add-on off the scope and `./lab cycle` compares the settings across switches.
+- `./build-menu` derives the expected hash of the installed UI. The menu patch has context lines.
+
+`./test-recovery` covers the refusals and the recovery on the host with stand-ins for the scope's programs.
+
+## Preview 2 on the unit
+
+The same DHO804 that identifies as a DHO824, 2026-12-27. The installed image was built from `43b31b24`. The
+patched UI of the commit in `base` ran from RAM on it. That commit's own image was not installed yet.
+
+| Check | Observation |
+| --- | --- |
+| Smoke test | Passed. The launcher and Alacritty ran on Mali-T860 (Panfrost). |
+| Three switches (`./lab cycle 3`) | 37 channel, time base and trigger settings equal each time. Acquisition ran again within about a second. |
+| Supervisor killed | The guard ended the session and OOS came back. |
+| Xorg killed | OOS came back. |
+| Launcher frozen | OOS came back after about 32 seconds. |
+| Supervisor and guard killed | `./lab stop` recovered OOS. |
+| SCPI client connected | `./lab start` refused. |
+| Menu | Two taps through the web remote opened Lab in about 6 seconds. |
+| Other OOS build installed | `./lab enable` refused. |
+| `./lab remove` | No Lab files left in `/tmp`, the installed UI running. |
+
+Not tested on the unit: memory pressure, a run during a self-calibration or an update trial, a measured reference
+signal across a switch, long sessions, physical touch and USB devices.
+
+## Scope of the preview 1 test
 
 The test unit was a DHO804 identified as DHO824 in OOS. Only one physical
 instrument was used. OOS was running a local build of commit
@@ -33,8 +66,7 @@ instrument was used. OOS was running a local build of commit
 | Return | Return to OOS and the SSH stop command were exercised. OOS resumed acquisition and answered an SCPI identification query. |
 
 The tests did not establish measurement accuracy or continuity across a switch.
-Physical touch interaction, physical USB devices, other units, interrupted
-switches, memory pressure, long runs and systematic fault recovery are unverified.
+Physical touch interaction, physical USB devices, other units, memory pressure, long runs and systematic fault recovery are unverified.
 The display and acquisition stop together. Save work before either transition.
 
 ## Why this remains separate

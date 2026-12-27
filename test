@@ -3,12 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 bash -n lab
 bash -n build-menu
+bash -n test-recovery
 for script in build supervisor root/usr/local/bin/{session,desktop}; do sh -n "$script"; done
 if ./lab add --untrusted; then exit 1; else test "$?" = 2; fi
 python3 - <<'PY'
 import socket, subprocess, threading, unicodedata
 from pathlib import Path
-for source in [Path(name) for name in ("README.md", "packages", "test", "lab", "supervisor", "build", "build-menu", "menu.patch")] + list(Path("root").rglob("*")):
+for source in [Path(name) for name in ("README.md", "packages", "test", "lab", "supervisor", "build", "build-menu", "menu.patch", "cycle.py", "test-recovery", "base")] + list(Path("root").rglob("*")):
     if source.is_file():
         assert not any("CYRILLIC" in unicodedata.name(ch, "") for ch in source.read_text()), source
 print("English project text check OK")
@@ -29,14 +30,19 @@ with socket.socket() as sock:
     assert "LAB,SIM,0,1" in p.stdout
 print("Shell syntax, package arguments, SCPI loopback OK")
 PY
+./test-recovery
 if test -f out/lab.tar.gz; then
     gzip -t out/lab.tar.gz
     files=$(tar tzf out/lab.tar.gz)
     for path in usr/libexec/Xorg usr/bin/openbox usr/bin/alacritty usr/lib/dri/panfrost_dri.so usr/lib/dri/rockchip_dri.so bin/busybox; do
         grep -Fx "./$path" <<<"$files"
     done
+else
+    echo 'SKIPPED: no out/lab.tar.gz (./build)'
 fi
 if test -f out/oos-ui; then
     grep -aq 'Open Lab' out/oos-ui
     echo 'Open Lab action present in oos-ui'
+else
+    echo 'SKIPPED: no out/oos-ui (./build-menu)'
 fi

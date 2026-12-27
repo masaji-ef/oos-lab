@@ -1,30 +1,49 @@
+diff --git a/ui/src/ui.rs b/ui/src/ui.rs
+index 68f7116..ecacc87 100644
 --- a/ui/src/ui.rs
 +++ b/ui/src/ui.rs
-@@ -861,0 +862 @@
+@@ -859,6 +859,8 @@ pub struct Ui {
+     ref_page: tools::RefPage,
+     xy: bool,
+     pub now: f64,
++    /// OOS Lab: a second tap on Open Lab counts until this time
 +    lab_until: f64,
+     /// what the step saw last: the trigger level and its change, the last record and the usual interval (acquire.rs)
+     seen: acquire::Seen,
+     /// the counts of the screen and the acquisition: frames drawn, records taken in, their rates (acquire.rs)
+diff --git a/ui/src/ui/init.rs b/ui/src/ui/init.rs
+index 886abdb..0e67629 100644
 --- a/ui/src/ui/init.rs
 +++ b/ui/src/ui/init.rs
-@@ -105,0 +106 @@
+@@ -103,6 +103,7 @@ impl Ui {
+             ref_page: Default::default(),
+             xy: false,
+             now: 0.0,
 +            lab_until: -1.0,
+             seen: acquire::Seen::default(),
+             counts: Default::default(),
+             auto: Default::default(),
+diff --git a/ui/src/ui/item.rs b/ui/src/ui/item.rs
+index 1d6ccc5..7881bcc 100644
 --- a/ui/src/ui/item.rs
 +++ b/ui/src/ui/item.rs
-@@ -537,0 +538 @@
+@@ -535,6 +535,8 @@ pub(super) enum Item {
+     CatSourceD,
+     /// the number pad of a value row (`numpad.rs`)
+     NumEntry,
++    /// OOS Lab: hands the panel to the separate workspace
 +    Lab,
---- a/ui/src/ui/menu_items.rs
-+++ b/ui/src/ui/menu_items.rs
-@@ -345,0 +346 @@
-+            Item::Lab,
---- a/ui/src/ui/menu_text.rs
-+++ b/ui/src/ui/menu_text.rs
-@@ -147,0 +148 @@
-+            | Item::Lab
---- a/ui/src/ui/menu_text.rs
-+++ b/ui/src/ui/menu_text.rs
-@@ -371,0 +372 @@
-+            Item::Lab => "Open Lab",
+ }
+ 
+ /// The choices of an item, for its picker.
+diff --git a/ui/src/ui/menu_actions.rs b/ui/src/ui/menu_actions.rs
+index 1ecdcab..c4e45a0 100644
 --- a/ui/src/ui/menu_actions.rs
 +++ b/ui/src/ui/menu_actions.rs
-@@ -1012,0 +1013,22 @@
+@@ -1011,6 +1011,30 @@ impl Ui {
+                 self.clear_display();
+             }
+             Item::SysInfo => self.sysinfo_open(),
 +            Item::Lab => {
 +                if self.closing() || self.cal_owned() || self.update_busy() {
 +                    self.toast("Scope busy");
@@ -34,12 +53,14 @@
 +                } else {
 +                    self.lab_until = -1.0;
 +                    let result = std::process::Command::new("/bin/setsid")
-+                        .args(["/tmp/oos-lab/supervisor", "start"])
++                        .args(["/tmp/oos-lab/supervisor", "panel"])
 +                        .stdin(std::process::Stdio::null())
 +                        .spawn();
 +                    match result {
 +                        Ok(mut child) => {
-+                            std::thread::spawn(move || { let _ = child.wait(); });
++                            std::thread::spawn(move || {
++                                let _ = child.wait();
++                            });
 +                            self.close_menu();
 +                            self.toast("Starting Lab");
 +                        }
@@ -47,3 +68,38 @@
 +                    }
 +                }
 +            }
+             Item::ViewExit => self.view_exit(),
+             Item::ViewSettings => self.view_settings(),
+             Item::About => {
+diff --git a/ui/src/ui/menu_items.rs b/ui/src/ui/menu_items.rs
+index 26daa82..b282ff2 100644
+--- a/ui/src/ui/menu_items.rs
++++ b/ui/src/ui/menu_items.rs
+@@ -343,6 +343,7 @@ impl Ui {
+         let mut v = vec![
+             Item::Offline,
+             Item::QuickAct,
++            Item::Lab,
+             Item::AuxOut,
+             Item::BootMode,
+             Item::BootAgain,
+diff --git a/ui/src/ui/menu_text.rs b/ui/src/ui/menu_text.rs
+index 59e2ac1..5777752 100644
+--- a/ui/src/ui/menu_text.rs
++++ b/ui/src/ui/menu_text.rs
+@@ -148,6 +148,7 @@ impl Ui {
+             | Item::SysInfo
+             | Item::Shot
+             | Item::Stock
++            | Item::Lab
+             | Item::BootAgain
+             | Item::Update
+             | Item::UpdateRollback => Kind::Action,
+@@ -371,6 +372,7 @@ impl Ui {
+             Item::About => "About OOS",
+             Item::SysInfo => "System info",
+             Item::Shot => "Screenshot",
++            Item::Lab => "Open Lab",
+             Item::AuxOut => "AUX out",
+             Item::Stock => "Back to stock",
+             Item::Update => "Update",

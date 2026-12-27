@@ -2,10 +2,23 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 repo=${1:?Supply the path to the OOS repository}
-rev=43b31b24ad96200f8a11deba0f543985be2d39bb
+rev=$(<base)
+target=aarch64-unknown-linux-musl
+export OOS_BOARD=dho
 mkdir -p out/oos
+# The hash that ./lab enable expects of the installed UI: OOS_UI_SHA256, or the build of this very revision.
+if [[ -n ${OOS_UI_SHA256:-} ]]; then
+  sha=$OOS_UI_SHA256
+else
+  if [[ $(git -C "$repo" rev-parse HEAD) != "$rev" || -n $(git -C "$repo" status --porcelain --untracked-files=no) ]]; then
+    echo "$repo is not a clean checkout of $rev. Set OOS_UI_SHA256 to the hash of /bin/oos-ui on the scope" >&2
+    exit 1
+  fi
+  (cd "$repo/ui" && cargo build --locked --release --target $target)
+  sha=$(sha256sum "$repo/ui/target/$target/release/oos-ui" | cut -d' ' -f1)
+fi
 git -C "$repo" archive "$rev" | tar xf - -C out/oos
-patch --batch -d out/oos -p1 <menu.patch
-cd out/oos/ui
-OOS_BOARD=dho cargo build --locked --release --target aarch64-unknown-linux-musl
-cp target/aarch64-unknown-linux-musl/release/oos-ui ../../oos-ui
+patch --batch --fuzz=0 -d out/oos -p1 <menu.patch
+(cd out/oos/ui && cargo build --locked --release --target $target)
+cp out/oos/ui/target/$target/release/oos-ui out/oos-ui
+echo "$sha  /bin/oos-ui" >out/base.sha256

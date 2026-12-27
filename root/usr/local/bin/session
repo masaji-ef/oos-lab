@@ -34,10 +34,14 @@ xrandr
 xinput list
 su lab -c "cd /home/lab && DISPLAY=:0 XAUTHORITY=/tmp/auth /usr/local/bin/desktop $1" &
 client=$!
+missed=0
 while kill -0 "$client" 2>/dev/null; do
     kill -0 "$x"
     if [ -e /tmp/launcher-ready ] && [ ! -e /lab-ready ]; then touch /lab-ready; fi
     [ ! -e /stop ] || exit 0
+    # The launcher is the only way back on the panel. If it hangs, return to OOS.
+    if [ -e /tmp/beat ]; then rm -f /tmp/beat; missed=0; else missed=$((missed+1)); fi
+    if [ "$missed" -gt 60 ]; then echo 'Launcher does not respond'; exit 1; fi
     sleep .5
 done
 wait "$client"

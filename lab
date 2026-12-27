@@ -20,11 +20,14 @@ deploy() {
   remote "set -e
     grep -qx OOS_BOARD=dho /etc/oos-board
     grep -q ' /tmp tmpfs ' /proc/mounts
+    if test -e $dir; then echo 'Lab is already deployed (./lab remove first)'; exit 1; fi
     test \$(df -k /tmp | awk 'END {print \$4}') -gt 650000
     umask 077
+    rm -rf $dir.new
     mkdir $dir.new
+    trap 'cd /tmp; rm -rf $dir.new' EXIT
+    trap 'exit 1' INT TERM HUP PIPE
     cd $dir.new
-    test ! -e $dir
     $source
     echo '$sha  lab.tar.gz' | sha256sum -c -
     mkdir root
@@ -39,13 +42,15 @@ deploy() {
 }
 case ${1:-} in
   enable)
+    base=$(cut -d' ' -f1 out/base.sha256)
+    remote "echo '$base  /bin/oos-ui' | sha256sum -c - >/dev/null 2>&1" ||
+      { echo 'The installed OOS differs from the build in ./base, or the scope does not answer' >&2; exit 1; }
     state=$(remote "if test -x $dir/supervisor; then echo ready; else echo missing; fi")
     if [[ $state == missing ]]; then deploy deploy; fi
     sync_lab
     sha=$(sha256sum out/oos-ui | cut -d' ' -f1)
     remote "set -e
       cd $dir
-      echo '404160cc2ab8302e7efdfc0d85f65e66a9abe3cf8295bf6e37c5596989f56a0f  /bin/oos-ui' | sha256sum -c -
       cat > oos-ui.new
       echo '$sha  oos-ui.new' | sha256sum -c -
       chmod 755 oos-ui.new
@@ -71,12 +76,12 @@ case ${1:-} in
     remote "cd $dir && ./supervisor add $*" ;;
   check|smoke) remote "cd $dir && ./supervisor $1" ;;
   start)
+    [[ ${2:-} =~ ^(force)?$ ]] || exit 2
     state=$(remote "if test -x $dir/supervisor; then echo ready; else echo missing; fi")
     if [[ $state == missing ]]; then deploy deploy; fi
     remote "cd $dir || exit 1
-      test ! -d lock || exit 1
-      setsid ./supervisor start </dev/null >start.log 2>&1 &
-      for i in \$(seq 1 25); do
+      setsid ./supervisor start ${2:-} </dev/null >start.log 2>&1 &
+      for i in \$(seq 1 45); do
         sleep 1
         test -d lock || break
         if test -f root/lab-ready; then echo 'OOS Lab ready'; exit 0; fi
@@ -85,18 +90,27 @@ case ${1:-} in
       exit 1" ;;
   stop)
     remote "cd $dir || exit 1
-      test ! -d lock || touch root/stop
+      # Ends at once what a dead supervisor left. A live one gets the request.
+      ./supervisor recover >/dev/null || touch root/stop
       for i in \$(seq 1 25); do
         if test ! -d lock && pidof oos-ui; then echo 'OOS UI running'; exit 0; fi
         sleep 1
       done
       exit 1" ;;
+  remove)
+    remote "test -d $dir || exit 0
+      cd $dir
+      if test -d lock; then echo 'Return to OOS first (./lab stop)'; exit 1; fi
+      if test -f menu.enabled; then ./supervisor disable || exit 1; fi
+      cd /tmp && rm -rf $dir $dir.new && echo 'OOS Lab removed'" ;;
+  cycle) shift; : "${OOS_HOST:?Set OOS_HOST}"; OOS_HOST=$OOS_HOST python3 -I cycle.py "$PWD/lab" "$@" ;;
   save)
     file=out/home-$(date +%Y%m%d-%H%M%S).tar.gz
     umask 077
-    remote "cd $dir/root/home/lab && tar czf - ." > "$file"
-    tar tzf "$file" >/dev/null
+    remote "cd $dir/root/home/lab && tar czf - ." > "$file.part"
+    tar tzf "$file.part" >/dev/null
+    mv "$file.part" "$file"
     echo "$file" ;;
-  status) remote "pidof oos-ui; tail -30 $dir/session.log; tail -8 $dir/root/var/log/Xorg.0.log" ;;
-  *) echo 'lab enable | disable | deploy | usb | sync | check | smoke | start | stop | save | status | add PACKAGE...'; exit 2 ;;
+  status) remote "pidof oos-ui; ls $dir/lock 2>/dev/null; cat $dir/guard.log; tail -30 $dir/session.log; tail -8 $dir/root/var/log/Xorg.0.log" ;;
+  *) echo 'lab enable | disable | deploy | usb | sync | check | smoke | start [force] | stop | cycle [N] | remove | save | status | add PACKAGE...'; exit 2 ;;
 esac

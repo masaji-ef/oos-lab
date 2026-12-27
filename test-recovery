@@ -1,0 +1,82 @@
+#!/bin/bash
+# The way back to OOS on this computer: stand-ins for the scope's programs, no scope and no root needed.
+# The stand-ins expand their variables when they run.
+# shellcheck disable=SC2016
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'pkill -KILL -f "$work" || :; rm -rf "$work"' EXIT
+mkdir -p "$work"/{bin,tmp,lab/root}
+cp "$here/supervisor" "$work/lab/"
+stub() { cat >"$work/bin/$1"; chmod +x "$work/bin/$1"; }
+# A program of OOS runs while its file exists.
+stub pidof <<<'#!/bin/sh
+test -e "$OOS_TMP/run-$1" && echo 999999999'
+stub oos-update <<<'#!/bin/sh
+echo "trial        ${TRIAL:-none}"'
+stub nc <<<'#!/bin/sh
+cat >/dev/null; echo "${CAL:-idle}"'
+stub chvt <<<'#!/bin/sh'
+stub cat <<<'#!/bin/sh
+case "$*" in *net/tcp*) echo "0: 0100A8C0:${PORT:-0016} 0200A8C0:9DE0 01" ;; *) exec /usr/bin/cat "$@" ;; esac'
+stub loop <<<'#!/bin/sh
+echo "${OOS_UI:-installed}" >"$OOS_TMP/started"; touch "$OOS_TMP/run-oos-ui" "$OOS_TMP/run-oos-ui-loop"'
+# The check passes at once. A session stops OOS, reports ready unless told not to, and stays.
+stub unshare <<'E2'
+#!/bin/bash
+case "$*" in *"inside check"*) exit 0 ;; esac
+rm -f "$OOS_TMP"/run-*
+[[ -n ${NOT_READY:-} ]] || touch root/lab-ready
+echo "${SAYS:-}"
+[[ -z ${ENDS:-} ]] || exit 0
+exec -a "unshare supervisor inside" bash -c 'sleep 600 & wait'
+E2
+export PATH="$work/bin:$PATH" OOS_TMP="$work/tmp" OOS_LAB_DIR="$work/lab" OOS_LOOP="$work/bin/loop"
+lab="$work/lab"
+fail() { echo "FAILED: $1"; tail -n 5 "$work/log" "$lab"/*.log; exit 1; }
+fresh() {
+  rm -f "${OOS_TMP:?}"/*
+  echo --hw >"$OOS_TMP/oos-ui.args"
+  touch "$OOS_TMP/run-oos-ui" "$OOS_TMP/run-oos-ui-loop"
+}
+wait_for() { for _ in $(seq 1 120); do if eval "$1"; then return 0; fi; sleep 0.1; done; return 1; }
+restored() { [[ ! -d $lab/lock && ! -e $OOS_TMP/oos-ui.off && -e $OOS_TMP/started ]]; }
+supervisor() { "$lab/supervisor" "$@" >"$work/log" 2>&1; }
+# kill() is a shell builtin in the supervisor, so the stand-in for OOS ends by itself:
+stub sleep <<<'#!/bin/sh
+if [ -e "$OOS_TMP/oos-ui.off" ]; then rm -f "$OOS_TMP"/run-*; fi
+exec /usr/bin/sleep "$@"'
+sed -i 's/do kill "$pid"; done/do :; done/' "$lab/supervisor"
+
+fresh; CAL='12 % CH1' supervisor start && fail 'started during a self-calibration'
+[[ ! -d $lab/lock && ! -e $OOS_TMP/oos-ui.off ]] || fail 'a refusal left traces'
+fresh; TRIAL='1 of 3' supervisor start && fail 'started during an update trial'
+fresh; PORT=15B3 supervisor start && fail 'started with a remote client'
+echo 'Refusals OK'
+
+fresh; ENDS=1 PORT=15B3 supervisor start force || fail 'force'
+wait_for restored || fail 'no return after the end of a session'
+fresh; ENDS=1 PORT=15B3 supervisor panel || fail 'panel entry with a remote client'
+wait_for restored || fail 'no return after a panel session'
+fresh; ENDS=1 supervisor smoke && fail 'smoke passed without its result line'
+wait_for restored || fail 'no return after smoke'
+fresh; ENDS=1 SAYS='Smoke OK' supervisor smoke || fail 'smoke with its result line'
+wait_for restored || fail 'no return after smoke'
+echo 'Orderly return and smoke result OK'
+
+fresh; supervisor start & wait_for '[[ -s $lab/lock/worker ]]' || fail 'no session'
+sleep 1
+supervisor recover && fail 'recover took the panel from a live session'
+kill -KILL "$(<"$lab/lock/owner")"
+wait_for restored || fail 'the guard did not return the panel after a killed supervisor'
+pgrep -f 'unshare supervisor inside' >/dev/null && fail 'the session survived its supervisor'
+echo 'Killed supervisor: guard OK'
+
+fresh; supervisor start & wait_for '[[ -s $lab/lock/worker ]]' || fail 'no session'
+sleep 1
+pkill -KILL -f 'supervisor guard'; kill -KILL "$(<"$lab/lock/owner")"
+sleep 1
+[[ -d $lab/lock ]] || fail 'lock gone without a guard'
+supervisor recover || fail 'recover'
+wait_for restored || fail 'recover did not return the panel'
+echo 'Killed supervisor and guard: recover OK'

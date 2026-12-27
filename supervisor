@@ -1,8 +1,66 @@
 #!/bin/sh
 set -eu
-cd /tmp/oos-lab
+T=${OOS_TMP:-/tmp}
+LOOP=${OOS_LOOP:-/bin/oos-ui-loop}
+cd "${OOS_LAB_DIR:-/tmp/oos-lab}"
+
+oom() { { echo "$1" >/proc/self/oom_score_adj; } 2>/dev/null || :; }
+# A reused PID must not pass for a live supervisor or worker.
+alive() { [ -n "$1" ] && tr '\0' ' ' 2>/dev/null <"/proc/$1/cmdline" | grep -q 'supervisor '; }
+# Killing PID 1 of the namespace takes every program of the session with it.
+kill_session() {
+    for path in /proc/[0-9]*/status; do
+        grep -Eq "^PPid:[[:space:]]+$1$" "$path" 2>/dev/null || continue
+        child=${path%/status}
+        kill -KILL "${child##*/}" 2>/dev/null || :
+    done
+}
+# Gives the panel back to OOS. $1 is the lock directory of the session that held it.
+give_back() {
+    if [ -e "$1/paused" ]; then
+        chvt 1 || :
+        rm -f "$T/oos-ui.off"
+        if ! pidof oos-ui-loop >/dev/null && ! pidof oos-ui >/dev/null; then
+            unset OOS_UI
+            if [ -f menu.enabled ] && [ -x ./oos-ui ]; then
+                export OOS_UI="$PWD/oos-ui"
+            fi
+            # OOS must not inherit the protection from the OOM killer.
+            (oom 0; exec setsid "$LOOP" </dev/null >/dev/null 2>&1) &
+        fi
+    fi
+    rm -f root/lab-ready root/stop
+    rm -rf "$1"
+}
+# Ends what a dead supervisor left. The rename lets only one caller do it.
+recover() {
+    if alive "$(cat lock/owner 2>/dev/null)"; then echo 'Lab is running'; return 1; fi
+    mv lock "dead.$$" 2>/dev/null || return 0
+    worker=$(cat "dead.$$/worker" 2>/dev/null) || worker=
+    if alive "$worker"; then
+        kill_session "$worker"
+        n=0
+        while alive "$worker" && [ "$n" -lt 50 ]; do n=$((n+1)); sleep 0.1; done
+    fi
+    give_back "dead.$$"
+    echo 'Recovered: OOS has the panel again'
+}
+refuse() { echo "Not now: $1"; exit 1; }
+
+if [ "$1" = guard ]; then
+    oom -900
+    while alive "$2"; do sleep 1; done
+    if [ "$(cat lock/owner 2>/dev/null)" = "$2" ]; then recover; fi
+    exit 0
+fi
+if [ "$1" = recover ]; then
+    [ -d lock ] || exit 0
+    recover
+    exit
+fi
 if [ "$1" = inside ]; then
     # In a private mount and PID namespace. Exiting PID 1 removes the whole desktop.
+    oom 500
     cd root
     mkdir -p dev proc sys run tmp home/lab var/log
     mount -t proc proc proc
@@ -49,70 +107,75 @@ if [ "$1" = inside ]; then
     fi
     exec chroot . /bin/sh /usr/local/bin/session "$2"
 fi
-mkdir lock || exit 1
-paused=0
-restore() {
-    trap - EXIT INT TERM HUP
-    if [ "$paused" = 1 ]; then
-        chvt 1 || :
-        rm -f /tmp/oos-ui.off
-        if ! pidof oos-ui-loop >/dev/null && ! pidof oos-ui >/dev/null; then
-            unset OOS_UI
-            if [ -f menu.enabled ] && [ -x ./oos-ui ]; then
-                export OOS_UI=/tmp/oos-lab/oos-ui
-            fi
-            setsid /bin/oos-ui-loop </dev/null >/dev/null 2>&1 &
-        fi
-    fi
-    rm -f root/lab-ready
-    rmdir lock
-}
-trap restore EXIT
+mode=$1
+if [ "$mode" = panel ]; then mode=start; fi
+mkdir lock 2>/dev/null || refuse 'a Lab session or command is active (./lab stop ends or recovers it)'
+echo $$ >lock/owner
+trap 'trap - EXIT INT TERM HUP; give_back lock' EXIT
 trap 'exit 1' INT TERM HUP
+oom -900
 rm -f root/stop root/lab-ready
-if [ "$1" = add ]; then
+if [ "$mode" = add ]; then
     unshare -mpf --propagation private ./supervisor inside "$@"
     exit
 fi
-if [ "$1" != disable ]; then
+if [ "$mode" != disable ]; then
     unshare -mpf --propagation private ./supervisor inside check
 fi
-[ "$1" != check ] || exit 0
-test ! -e /tmp/oos-ui.off
-test -s /tmp/oos-ui.args
-pidof oos-ui-loop >/dev/null
-pidof oos-ui >/dev/null
-oos-update status | grep -Eq '^trial +none'
-touch /tmp/oos-ui.off
-paused=1
-kill $(pidof oos-ui)
+[ "$mode" != check ] || exit 0
+test ! -e "$T/oos-ui.off" || refuse 'OOS is being stopped by another program'
+test -s "$T/oos-ui.args"
+pidof oos-ui-loop >/dev/null || refuse 'oos-ui-loop is not running'
+pidof oos-ui >/dev/null || refuse 'the OOS screen is not running'
+oos-update status | grep -Eq '^trial +none' || refuse 'an OOS update is on trial'
+if printf ':CALibrate:STATus?\n' | timeout 3 nc 127.0.0.1 5555 2>/dev/null | grep -Eq '^[0-9]+ %'; then
+    refuse 'a self-calibration is running'
+fi
+# The operator at the panel has confirmed the interruption. Over SSH nobody has, so remote clients count.
+if [ "$1" = start ] && [ "${2:-}" != force ]; then
+    # SCPI 5555, HiSLIP 4880, VXI-11 9009, web 8080
+    clients=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null |
+        awk '$4 == "01" && $2 ~ /:(15B3|1310|2331|1F90)$/ {n++} END {print n+0}')
+    [ "$clients" = 0 ] || refuse "$clients remote connections use OOS (./lab start force overrides)"
+fi
+setsid ./supervisor guard $$ </dev/null >guard.log 2>&1 &
+# The marker comes first: a kill between the two lines must still be recovered.
+touch lock/paused
+touch "$T/oos-ui.off"
+for pid in $(pidof oos-ui); do kill "$pid"; done
 n=0
 while pidof oos-ui >/dev/null || pidof oos-ui-loop >/dev/null; do
     n=$((n+1)); [ "$n" -lt 100 ] || exit 1
     sleep 0.1
 done
-case "$1" in
+case "$mode" in
     enable) test -x ./oos-ui; touch menu.enabled; exit 0 ;;
     disable) rm -f menu.enabled; exit 0 ;;
 esac
-unshare -mpf --propagation private ./supervisor inside "$1" >session.log 2>&1 &
+unshare -mpf --propagation private ./supervisor inside "$mode" >session.log 2>&1 &
 worker=$!
+echo "$worker" >lock/worker
 trap 'touch root/stop' INT TERM HUP
 ticks=0
+late=
 while kill -0 "$worker" 2>/dev/null; do
     ticks=$((ticks+1))
-    if [ "$1" = smoke ] && [ "$ticks" -gt 20 ]; then touch root/stop; fi
+    if [ "$ticks" = 30 ] && [ ! -e root/lab-ready ]; then
+        late='Lab did not start in 30 s'; touch root/stop
+    fi
+    if [ "$mode" = smoke ] && [ "$ticks" = 45 ]; then
+        late='Smoke test did not finish in 45 s'; touch root/stop
+    fi
     if [ -e root/stop ]; then
         sleep 3
-        for path in /proc/[0-9]*/status; do
-            grep -Eq "^PPid:[[:space:]]+$worker$" "$path" 2>/dev/null || continue
-            child=${path%/status}; child=${child##*/}
-            kill -KILL "$child" 2>/dev/null || :
-        done
+        kill_session "$worker"
     fi
     sleep 1
 done
 rc=0
 wait "$worker" || rc=$?
 cat session.log
+# A stopped session ends with status 0, so neither a timeout nor a cut smoke test may rely on it.
+if [ -n "$late" ]; then echo "$late"; rc=1; fi
+if [ "$mode" = smoke ] && ! grep -qx 'Smoke OK' session.log; then rc=1; fi
 exit "$rc"

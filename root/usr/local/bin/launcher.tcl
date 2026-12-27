@@ -143,6 +143,7 @@ proc front {} {
     } else {set ::idle 0}
     if {$::typing} {raise .keys}
     raise .bar
+    close [open /tmp/beat w]
     after 300 front
 }
 source [file join [file dirname [info script]] keyboard.tcl]
