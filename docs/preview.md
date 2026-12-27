@@ -31,8 +31,9 @@ by SHA-256. A mismatch stops activation. Keep that check in place.
 
 ## Preview 2 on the unit
 
-The same DHO804 that identifies as a DHO824, 2026-12-27. The installed image was built from `43b31b24`. The
-patched UI of the commit in `base` ran from RAM on it. That commit's own image was not installed yet.
+The same DHO804 that identifies as a DHO824, 2026-12-27. The first checks ran on an image built from `43b31b24`,
+with the patched UI of the commit in `base` in RAM. Those marked (base) ran on the image of the commit in `base`; the
+patched UI there also held a fix of the zero line that is not in OOS yet.
 
 | Check | Observation |
 | --- | --- |
@@ -43,12 +44,15 @@ patched UI of the commit in `base` ran from RAM on it. That commit's own image w
 | Launcher frozen | OOS came back after about 32 seconds. |
 | Supervisor and guard killed | `./lab stop` recovered OOS. |
 | SCPI client connected | `./lab start` refused. |
+| `./lab enable` (base) | Accepted the installed OOS, copied the workspace and restarted the patched UI in 85 seconds. |
+| Smoke test, `./lab cycle 3` (base) | Passed. 37 settings equal each time. Acquisition ran again within about a second. |
+| Self-calibration running (base) | `./lab start` refused. |
+| Memory used up by a program with the priority of a session (base) | The kernel ended that program at about 3.2 GB. Lab stayed up and returned to OOS. |
 | Menu | Two taps through the web remote opened Lab in about 6 seconds. |
 | Other OOS build installed | `./lab enable` refused. |
 | `./lab remove` | No Lab files left in `/tmp`, the installed UI running. |
 
-Not tested on the unit: memory pressure, a run during a self-calibration or an update trial, a measured reference
-signal across a switch, long sessions, physical touch and USB devices.
+Not tested on the unit: a start during an update trial, a measured reference signal across a switch, long sessions, physical touch and USB devices.
 
 ## Scope of the preview 1 test
 
